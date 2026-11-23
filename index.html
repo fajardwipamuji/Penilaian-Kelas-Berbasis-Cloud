@@ -25,7 +25,33 @@
         // API URL DARI GOOGLE APPS SCRIPT ANDA
         const API_URL = 'https://script.google.com/macros/s/AKfycbygZ-6S-11IKVCjGwDiiu_euBp_pQqtlvNGm-5fkVwYt3AAwLaZhvBjPW38631467Rg/exec';
 
-        const CATEGORIES = ['Praktik', 'Ulangan Harian', 'Tugas', 'PTS', 'PAS'];
+        const CATEGORIES = ['Tugas', 'Ulangan Harian', 'Praktik', 'PTS', 'PAS'];
+        
+        const CATEGORY_LABELS = {
+            'Tugas': 'Tugas',
+            'Ulangan Harian': 'Ulangan Harian (UH)',
+            'Praktik': 'Praktik',
+            'PTS': 'PTS',
+            'PAS': 'PAS / UAS'
+        };
+
+        const DEFAULT_WEIGHTS = {
+            'Tugas': 1,
+            'Ulangan Harian': 1,
+            'Praktik': 2,
+            'PTS': 2,
+            'PAS': 2
+        };
+
+        // Helper untuk menormalisasi tulisan kategori dari Excel
+        function normalizeCategory(raw) {
+            const text = String(raw || '').trim().toLowerCase();
+            if (text.includes('praktik') || text.includes('praktek')) return 'Praktik';
+            if (text.includes('ulangan') || text === 'uh') return 'Ulangan Harian';
+            if (text.includes('pts') || text.includes('uts')) return 'PTS';
+            if (text.includes('pas') || text.includes('uas')) return 'PAS';
+            return 'Tugas';
+        }
 
         function App() {
             const [activeMenu, setActiveMenu] = useState('dashboard');
@@ -36,12 +62,29 @@
             const [assessments, setAssessments] = useState([]);
             const [grades, setGrades] = useState([]);
             
+            const [weights, setWeights] = useState(() => {
+                try {
+                    const saved = localStorage.getItem('smk_grade_weights');
+                    return saved ? { ...DEFAULT_WEIGHTS, ...JSON.parse(saved) } : DEFAULT_WEIGHTS;
+                } catch {
+                    return DEFAULT_WEIGHTS;
+                }
+            });
+
             const [isLoading, setIsLoading] = useState(true);
             const [toast, setToast] = useState(null);
 
             const showToast = (message, type = 'success') => {
                 setToast({ message, type });
                 setTimeout(() => setToast(null), 3500);
+            };
+
+            const handleUpdateWeights = (newWeights) => {
+                setWeights(newWeights);
+                try {
+                    localStorage.setItem('smk_grade_weights', JSON.stringify(newWeights));
+                } catch (e) {}
+                showToast('Proporsi nilai berhasil disimpan!');
             };
 
             useEffect(() => { fetchData(); }, []);
@@ -94,6 +137,7 @@
                             <MenuButton icon="fa-file-lines" label="Input Nilai" isActive={activeMenu === 'input'} onClick={() => setActiveMenu('input')} />
                             <MenuButton icon="fa-file-excel" label="Impor Nilai Excel" isActive={activeMenu === 'impor'} onClick={() => setActiveMenu('impor')} />
                             <MenuButton icon="fa-users" label="Rekap & Export" isActive={activeMenu === 'rekap'} onClick={() => setActiveMenu('rekap')} />
+                            <MenuButton icon="fa-sliders" label="Proporsi Nilai" isActive={activeMenu === 'proporsi'} onClick={() => setActiveMenu('proporsi')} />
                         </nav>
                         <div className="p-4 border-t border-slate-700">
                             <button onClick={fetchData} className="flex items-center gap-3 text-slate-400 hover:text-white transition-colors w-full p-2 text-left mb-2">
@@ -115,8 +159,85 @@
                         {activeMenu === 'dashboard' && <DashboardView assessments={assessments} grades={grades} students={students} classes={classes} subjects={subjects} onNavigate={setActiveMenu} />}
                         {activeMenu === 'input' && <InputNilaiView assessments={assessments} setAssessments={setAssessments} grades={grades} setGrades={setGrades} students={students} classes={classes} subjects={subjects} showToast={showToast} />}
                         {activeMenu === 'impor' && <ImporNilaiView assessments={assessments} setAssessments={setAssessments} grades={grades} setGrades={setGrades} students={students} classes={classes} subjects={subjects} showToast={showToast} />}
-                        {activeMenu === 'rekap' && <RekapDetailView assessments={assessments} grades={grades} students={students} classes={classes} subjects={subjects} />}
+                        {activeMenu === 'rekap' && <RekapDetailView assessments={assessments} grades={grades} students={students} classes={classes} subjects={subjects} weights={weights} onNavigate={setActiveMenu} />}
+                        {activeMenu === 'proporsi' && <ProporsiNilaiView weights={weights} onSaveWeights={handleUpdateWeights} />}
                     </main>
+                </div>
+            );
+        }
+
+        function ProporsiNilaiView({ weights, onSaveWeights }) {
+            const [localWeights, setLocalWeights] = useState(weights);
+
+            const totalBobot = useMemo(() => {
+                return Object.values(localWeights).reduce((acc, val) => acc + (parseFloat(val) || 0), 0);
+            }, [localWeights]);
+
+            const handleChange = (cat, val) => {
+                const num = val === '' ? 0 : Math.max(0, parseFloat(val));
+                setLocalWeights(prev => ({ ...prev, [cat]: num }));
+            };
+
+            const handleReset = () => {
+                setLocalWeights(DEFAULT_WEIGHTS);
+                onSaveWeights(DEFAULT_WEIGHTS);
+            };
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                onSaveWeights(localWeights);
+            };
+
+            return (
+                <div className="space-y-6 max-w-2xl">
+                    <div>
+                        <h2 className="text-2xl font-bold text-gray-800">Pengaturan Proporsi Nilai</h2>
+                        <p className="text-gray-500">Atur bobot rasio masing-masing kategori untuk perhitungan Nilai Akhir di menu Rekap.</p>
+                    </div>
+
+                    <form onSubmit={handleSubmit} className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-5">
+                        <div className="space-y-4">
+                            {CATEGORIES.map(cat => {
+                                const bobot = parseFloat(localWeights[cat]) || 0;
+                                const persen = totalBobot > 0 ? ((bobot / totalBobot) * 100).toFixed(1) : 0;
+                                return (
+                                    <div key={cat} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-gray-50 rounded-lg border border-gray-200">
+                                        <div>
+                                            <label className="font-semibold text-gray-800 block">{CATEGORY_LABELS[cat]}</label>
+                                            <span className="text-xs text-gray-500">Kontribusi saat semua kategori terisi: <strong>{persen}%</strong></span>
+                                        </div>
+                                        <div className="flex items-center gap-3">
+                                            <span className="text-xs text-gray-500 font-medium">Bobot:</span>
+                                            <input 
+                                                type="number" 
+                                                min="0" 
+                                                step="0.5"
+                                                className="w-24 border border-gray-300 rounded-lg p-2 text-center font-bold text-blue-700 bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                                                value={localWeights[cat]}
+                                                onChange={e => handleChange(cat, e.target.value)}
+                                            />
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+
+                        <div className="bg-blue-50 p-4 rounded-lg border border-blue-100 text-sm text-blue-800">
+                            <p className="font-semibold mb-1"><i className="fa-solid fa-circle-info mr-1.5"></i> Cara Kerja Rumus Otomatis:</p>
+                            <p className="text-xs leading-relaxed">
+                                Jika di tengah semester baru ada nilai <strong>Tugas</strong> dan <strong>Praktik</strong> (PTS/UAS belum dilaksanakan), sistem hanya membagi dengan total bobot kategori yang sudah memiliki nilai agar nilai akhir murid tetap proporsional. Isi bobot <strong>0</strong> jika kategori tidak ingin dihitung.
+                            </p>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-2 border-t">
+                            <button type="button" onClick={handleReset} className="text-sm text-gray-600 hover:text-gray-900 font-medium px-4 py-2 rounded-lg border border-gray-300 hover:bg-gray-50 transition-colors">
+                                Reset Default (1:1:2:2:2)
+                            </button>
+                            <button type="submit" className="bg-blue-600 hover:bg-blue-700 text-white px-6 py-2.5 rounded-lg font-medium flex items-center gap-2 shadow-sm transition-colors">
+                                <i className="fa-solid fa-floppy-disk"></i> Simpan Proporsi
+                            </button>
+                        </div>
+                    </form>
                 </div>
             );
         }
@@ -198,7 +319,7 @@
                                                 </td>
                                                 <td className="px-6 py-4">
                                                     <div className="flex items-center gap-2 mb-1">
-                                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${missing.category === 'Praktik' ? 'bg-blue-100 text-blue-700' : 'bg-indigo-100 text-indigo-700'}`}>{missing.category}</span>
+                                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${missing.category === 'Praktik' ? 'bg-blue-100 text-blue-700' : 'bg-indigo-100 text-indigo-700'}`}>{CATEGORY_LABELS[missing.category] || missing.category}</span>
                                                     </div>
                                                     <div className="text-sm font-medium text-gray-700">{missing.chapterName}</div>
                                                     <div className="text-xs text-gray-500 max-w-[200px] truncate">{missing.subjectName}</div>
@@ -374,7 +495,7 @@
                                 <label className="text-sm font-semibold">Kategori</label>
                                 <select required className="w-full border rounded-lg p-2.5 bg-gray-50 outline-none focus:ring-2 focus:ring-blue-500" value={form.category} onChange={e => handleContextChange('category', e.target.value)}>
                                     <option value="">- Pilih -</option>
-                                    {CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+                                    {CATEGORIES.map(cat => <option key={cat} value={cat}>{CATEGORY_LABELS[cat]}</option>)}
                                 </select>
                             </div>
 
@@ -478,28 +599,21 @@
             );
         }
 
-        // --- FITUR BARU: MENU IMPOR NILAI EXCEL ---
+        // --- UPGRADE: IMPOR MASSAL BANYAK TUGAS / MATERI SEKALIGUS ---
         function ImporNilaiView({ assessments, setAssessments, grades, setGrades, students, classes, subjects, showToast }) {
-            const [form, setForm] = useState({ classId: '', subjectId: '', category: '', chapterName: '', date: new Date().toISOString().split('T')[0] });
-            const [isNewChapter, setIsNewChapter] = useState(true);
-            const [previewData, setPreviewData] = useState([]);
+            const [form, setForm] = useState({ classId: '', subjectId: '', date: new Date().toISOString().split('T')[0] });
+            const [previewColumns, setPreviewColumns] = useState([]); // [{ category, chapterName }]
+            const [previewRows, setPreviewRows] = useState([]);       // [{ studentId, nisn, name, scores: [...] }]
+            const [uploadProgress, setUploadProgress] = useState('');
             const [isUploading, setIsUploading] = useState(false);
 
-            const relevantChapters = useMemo(() => {
-                if (!form.classId || !form.subjectId || !form.category) return [];
-                return assessments.filter(a => 
-                    a.classId == form.classId && 
-                    a.subjectId == form.subjectId && 
-                    a.category === form.category
-                );
-            }, [assessments, form.classId, form.subjectId, form.category]);
-
             const handleContextChange = (field, value) => {
-                setForm(prev => ({ ...prev, [field]: value, chapterName: '' }));
-                setPreviewData([]);
+                setForm(prev => ({ ...prev, [field]: value }));
+                setPreviewColumns([]);
+                setPreviewRows([]);
             };
 
-            // 1. Fungsi Download Template Excel (.xlsx) sesuai kelas yang dipilih
+            // 1. Download Template Multi-Kolom (.xlsx)
             const handleDownloadTemplate = () => {
                 if (!form.classId) {
                     showToast('Pilih Kelas terlebih dahulu untuk mengunduh format impor!', 'error');
@@ -513,63 +627,43 @@
                 }
 
                 const className = classes.find(c => c.id == form.classId)?.name || 'Kelas';
-                
-                // Cek apakah materi sudah ada untuk pre-fill nilai lama (jika ada)
-                const existingAssessment = assessments.find(
-                    a => a.classId == form.classId && a.subjectId == form.subjectId &&
-                        a.category === form.category && a.chapterName.toLowerCase() === form.chapterName.trim().toLowerCase()
-                );
 
-                const templateRows = classStudents.map((student, idx) => {
-                    let currentScore = '';
-                    let currentNote = '';
+                // Baris 1: Kategori (boleh ditambah kolom ke kanan di Excel)
+                const row1 = ["No", "ID_Murid", "NISN", "Nama_Murid", "Tugas", "Tugas", "Praktik", "Ulangan Harian", "PTS", "PAS"];
+                // Baris 2: Nama Materi / Bab (boleh diubah sesuka hati di Excel)
+                const row2 = ["", "", "", "", "Tugas 1", "Tugas 2", "Praktik 1", "UH Bab 1", "PTS Semester", "PAS Semester"];
 
-                    if (existingAssessment) {
-                        const pastGrades = grades.filter(g => g.assessmentId == existingAssessment.id && g.studentId == student.id);
-                        let max = -1;
-                        pastGrades.forEach(g => {
-                            if (g.score !== null && g.score !== '') {
-                                const num = parseFloat(g.score);
-                                if (num > max) { max = num; currentNote = g.note || ''; }
-                            }
-                        });
-                        if (max > -1) currentScore = max;
-                    }
+                const sheetData = [row1, row2];
 
-                    return {
-                        No: idx + 1,
-                        ID_Murid: student.id,
-                        NISN: student.nisn || '',
-                        Nama_Murid: student.name,
-                        Nilai: currentScore,
-                        Catatan: currentNote
-                    };
+                classStudents.forEach((student, idx) => {
+                    sheetData.push([idx + 1, student.id, String(student.nisn || ''), student.name, "", "", "", "", "", ""]);
                 });
 
-                const worksheet = XLSX.utils.json_to_sheet(templateRows);
-                // Atur lebar kolom agar rapi saat dibuka di Excel
+                const worksheet = XLSX.utils.aoa_to_sheet(sheetData);
+                worksheet['!merges'] = [
+                    { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
+                    { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
+                    { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } },
+                    { s: { r: 0, c: 3 }, e: { r: 1, c: 3 } }
+                ];
                 worksheet['!cols'] = [
-                    { wch: 5 },  // No
-                    { wch: 10 }, // ID_Murid
-                    { wch: 15 }, // NISN
-                    { wch: 30 }, // Nama_Murid
-                    { wch: 10 }, // Nilai
-                    { wch: 35 }  // Catatan
+                    { wch: 5 }, { wch: 10 }, { wch: 15 }, { wch: 30 },
+                    { wch: 15 }, { wch: 15 }, { wch: 15 }, { wch: 16 }, { wch: 15 }, { wch: 15 }
                 ];
 
                 const workbook = XLSX.utils.book_new();
-                XLSX.utils.book_append_sheet(workbook, worksheet, "Format_Nilai");
-                XLSX.writeFile(workbook, `Template_Impor_Nilai_${className.replace(/\s+/g, '_')}.xlsx`);
-                showToast('Template Excel berhasil diunduh!');
+                XLSX.utils.book_append_sheet(workbook, worksheet, "Impor_Massal");
+                XLSX.writeFile(workbook, `Template_Impor_Massal_${className.replace(/\s+/g, '_')}.xlsx`);
+                showToast('Template Excel Multi-Tugas berhasil diunduh!');
             };
 
-            // 2. Fungsi Membaca File Excel yang di-upload
+            // 2. Baca File Excel Multi-Kolom
             const handleFileUpload = (e) => {
                 const file = e.target.files[0];
                 if (!file) return;
 
-                if (!form.classId || !form.subjectId || !form.category || !form.chapterName.trim()) {
-                    showToast('Lengkapi Kelas, Mapel, Kategori, dan Nama Materi sebelum upload!', 'error');
+                if (!form.classId || !form.subjectId) {
+                    showToast('Pilih Kelas dan Mata Pelajaran terlebih dahulu!', 'error');
                     e.target.value = '';
                     return;
                 }
@@ -579,38 +673,97 @@
                     try {
                         const data = new Uint8Array(evt.target.result);
                         const workbook = XLSX.read(data, { type: 'array' });
-                        const firstSheetName = workbook.SheetNames[0];
-                        const worksheet = workbook.Sheets[firstSheetName];
-                        const jsonRows = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+                        const worksheet = workbook.Sheets[workbook.SheetNames[0]];
+                        const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+
+                        if (rows.length < 3) {
+                            showToast('Format Excel tidak sesuai. Pastikan menggunakan template yang disediakan.', 'error');
+                            return;
+                        }
+
+                        const headerCategoryRow = rows[0];
+                        const headerChapterRow = rows[1];
+
+                        // Deteksi semua kolom penilaian mulai dari kolom E (index 4)
+                        const detectedCols = [];
+                        const maxCols = Math.max(headerCategoryRow.length, headerChapterRow.length);
+
+                        for (let c = 4; c < maxCols; c++) {
+                            const rawCat = String(headerCategoryRow[c] || '').trim();
+                            const rawChap = String(headerChapterRow[c] || '').trim();
+
+                            // Hanya proses kolom yang memiliki Nama Materi di baris 2
+                            if (rawChap !== '') {
+                                detectedCols.push({
+                                    colIndex: c,
+                                    category: normalizeCategory(rawCat),
+                                    chapterName: rawChap
+                                });
+                            }
+                        }
+
+                        if (detectedCols.length === 0) {
+                            showToast('Tidak ada kolom materi yang terdeteksi di baris ke-2 (mulai kolom E).', 'error');
+                            return;
+                        }
 
                         const classStudents = students.filter(s => s.classId == form.classId);
-                        const parsed = [];
+                        const parsedStudents = [];
 
-                        jsonRows.forEach(row => {
-                            // Cocokkan berdasarkan ID_Murid atau Nama_Murid
+                        for (let r = 2; r < rows.length; r++) {
+                            const row = rows[r];
+                            if (!row || row.length === 0) continue;
+
+                            const rawId = row[1];
+                            const rawName = String(row[3] || '').trim();
+
                             const matchedStudent = classStudents.find(
-                                s => s.id == row.ID_Murid || s.name.toLowerCase() === String(row.Nama_Murid || '').trim().toLowerCase()
+                                s => s.id == rawId || (rawName && s.name.toLowerCase() === rawName.toLowerCase())
                             );
 
                             if (matchedStudent) {
-                                const rawScore = row.Nilai;
-                                const validScore = (rawScore === '' || rawScore === null || rawScore === undefined) ? null : parseFloat(rawScore);
-                                parsed.push({
+                                const scores = detectedCols.map(col => {
+                                    const val = row[col.colIndex];
+                                    if (val === '' || val === null || val === undefined) return null;
+                                    const num = parseFloat(val);
+                                    return isNaN(num) ? null : num;
+                                });
+
+                                parsedStudents.push({
                                     studentId: matchedStudent.id,
                                     nisn: matchedStudent.nisn,
                                     name: matchedStudent.name,
-                                    score: isNaN(validScore) ? null : validScore,
-                                    note: String(row.Catatan || '').trim()
+                                    scores
                                 });
                             }
+                        }
+
+                        // Filter: hanya impor kolom yang minimal ada 1 nilai terisi (agar kolom template kosong tidak ikut dibuat)
+                        const activeColIndices = [];
+                        detectedCols.forEach((col, idx) => {
+                            const hasAnyScore = parsedStudents.some(st => st.scores[idx] !== null);
+                            if (hasAnyScore) activeColIndices.push(idx);
                         });
 
-                        if (parsed.length === 0) {
-                            showToast('Data murid tidak cocok dengan kelas yang dipilih. Gunakan template yang disediakan!', 'error');
-                        } else {
-                            setPreviewData(parsed);
-                            showToast(`Berhasil membaca ${parsed.length} data murid dari Excel!`);
+                        if (parsedStudents.length === 0) {
+                            showToast('Data murid tidak cocok dengan kelas yang dipilih.', 'error');
+                            return;
                         }
+
+                        if (activeColIndices.length === 0) {
+                            showToast('Semua kolom nilai masih kosong. Isi minimal satu nilai di Excel.', 'error');
+                            return;
+                        }
+
+                        const finalCols = activeColIndices.map(idx => detectedCols[idx]);
+                        const finalRows = parsedStudents.map(st => ({
+                            ...st,
+                            scores: activeColIndices.map(idx => st.scores[idx])
+                        }));
+
+                        setPreviewColumns(finalCols);
+                        setPreviewRows(finalRows);
+                        showToast(`Terdeteksi ${finalCols.length} materi & ${finalRows.length} murid siap diimpor!`);
                     } catch (err) {
                         console.error(err);
                         showToast('Gagal membaca file Excel. Pastikan format file benar (.xlsx / .xls).', 'error');
@@ -620,82 +773,94 @@
                 reader.readAsArrayBuffer(file);
             };
 
-            // 3. Fungsi Menyimpan Hasil Impor ke Google Sheets
+            // 3. Simpan Semua Kolom Materi Secara Berurutan ke Google Sheets
             const handleConfirmImport = async () => {
-                if (previewData.length === 0) return;
+                if (previewColumns.length === 0 || previewRows.length === 0) return;
                 setIsUploading(true);
 
-                const existingAssessment = assessments.find(
-                    a => a.classId == form.classId && a.subjectId == form.subjectId &&
-                        a.category === form.category && a.chapterName.toLowerCase() === form.chapterName.trim().toLowerCase()
-                );
-
-                let currentAssessmentId = existingAssessment ? existingAssessment.id : Date.now();
-                let newAssessmentData = existingAssessment ? null : {
-                    id: currentAssessmentId,
-                    classId: parseInt(form.classId),
-                    subjectId: parseInt(form.subjectId),
-                    category: form.category,
-                    chapterName: form.chapterName.trim(),
-                    date: form.date
-                };
-
-                const gradesToSave = previewData.map(item => {
-                    const existingGrade = grades.find(g => g.assessmentId == currentAssessmentId && g.studentId == item.studentId);
-                    return {
-                        id: existingGrade ? existingGrade.id : Date.now() + Math.random(),
-                        assessmentId: currentAssessmentId,
-                        studentId: item.studentId,
-                        score: item.score,
-                        note: item.note
-                    };
-                });
-
-                const payload = { action: 'saveGrade', newAssessment: newAssessmentData, grades: gradesToSave };
+                let currentAssessments = [...assessments];
+                let currentGrades = [...grades];
+                let successCount = 0;
 
                 try {
-                    const response = await fetch(API_URL, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                        body: JSON.stringify(payload)
-                    });
-                    const result = await response.json();
+                    for (let cIdx = 0; cIdx < previewColumns.length; cIdx++) {
+                        const col = previewColumns[cIdx];
+                        setUploadProgress(`Menyimpan materi ${cIdx + 1} dari ${previewColumns.length}: ${col.chapterName}...`);
 
-                    if (result.status === 'success' || result.status === 200) {
-                        if (newAssessmentData) setAssessments([...assessments, newAssessmentData]);
+                        const existingAssessment = currentAssessments.find(
+                            a => a.classId == form.classId && a.subjectId == form.subjectId &&
+                                a.category === col.category && a.chapterName.toLowerCase() === col.chapterName.toLowerCase()
+                        );
 
-                        let updatedGrades = [...grades];
-                        gradesToSave.forEach(newG => {
-                            const idx = updatedGrades.findIndex(g => g.assessmentId == newG.assessmentId && g.studentId == newG.studentId);
-                            if (idx >= 0) updatedGrades[idx] = newG;
-                            else updatedGrades.push(newG);
+                        let currentAssessmentId = existingAssessment ? existingAssessment.id : (Date.now() + cIdx);
+                        let newAssessmentData = existingAssessment ? null : {
+                            id: currentAssessmentId,
+                            classId: parseInt(form.classId),
+                            subjectId: parseInt(form.subjectId),
+                            category: col.category,
+                            chapterName: col.chapterName,
+                            date: form.date
+                        };
+
+                        const gradesToSave = previewRows.map((student, sIdx) => {
+                            const existingGrade = currentGrades.find(g => g.assessmentId == currentAssessmentId && g.studentId == student.studentId);
+                            return {
+                                id: existingGrade ? existingGrade.id : (Date.now() + cIdx * 1000 + sIdx + Math.random()),
+                                assessmentId: currentAssessmentId,
+                                studentId: student.studentId,
+                                score: student.scores[cIdx],
+                                note: existingGrade ? (existingGrade.note || '') : ''
+                            };
                         });
-                        setGrades(updatedGrades);
-                        setPreviewData([]);
-                        showToast('Seluruh nilai dari Excel berhasil diimpor ke Spreadsheet!');
-                    } else {
-                        throw new Error('Gagal menyimpan');
+
+                        const payload = { action: 'saveGrade', newAssessment: newAssessmentData, grades: gradesToSave };
+
+                        const response = await fetch(API_URL, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                            body: JSON.stringify(payload)
+                        });
+                        const result = await response.json();
+
+                        if (result.status === 'success' || result.status === 200) {
+                            if (newAssessmentData) currentAssessments.push(newAssessmentData);
+                            gradesToSave.forEach(newG => {
+                                const idx = currentGrades.findIndex(g => g.assessmentId == newG.assessmentId && g.studentId == newG.studentId);
+                                if (idx >= 0) currentGrades[idx] = newG;
+                                else currentGrades.push(newG);
+                            });
+                            successCount++;
+                        } else {
+                            throw new Error(`Gagal menyimpan materi ${col.chapterName}`);
+                        }
                     }
+
+                    setAssessments(currentAssessments);
+                    setGrades(currentGrades);
+                    setPreviewColumns([]);
+                    setPreviewRows([]);
+                    showToast(`Berhasil mengimpor ${successCount} materi sekaligus ke Spreadsheet!`);
                 } catch (err) {
                     console.error(err);
-                    showToast('Gagal mengimpor ke Spreadsheet. Coba lagi.', 'error');
+                    showToast('Sebagian atau seluruh data gagal disimpan. Cek koneksi lalu coba lagi.', 'error');
                 } finally {
                     setIsUploading(false);
+                    setUploadProgress('');
                 }
             };
 
             return (
                 <div className="space-y-6">
                     <div>
-                        <h2 className="text-2xl font-bold text-gray-800">Impor Nilai via Excel</h2>
-                        <p className="text-gray-500">Unggah nilai 1 kelas sekaligus menggunakan template Excel (.xlsx).</p>
+                        <h2 className="text-2xl font-bold text-gray-800">Impor Massal via Excel</h2>
+                        <p className="text-gray-500">Unggah beberapa nilai tugas, praktik, atau ulangan sekaligus untuk 1 kelas dalam sekali upload.</p>
                     </div>
 
-                    {/* LANGKAH 1: KONTEKS PENILAIAN */}
+                    {/* LANGKAH 1: PILIH KELAS & MAPEL */}
                     <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-5">
                         <div className="flex items-center gap-2 border-b pb-3">
                             <span className="bg-blue-600 text-white w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold">1</span>
-                            <h3 className="font-bold text-gray-800">Tentukan Tujuan Penilaian</h3>
+                            <h3 className="font-bold text-gray-800">Pilih Kelas & Mata Pelajaran</h3>
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -707,74 +872,42 @@
                                 </select>
                             </div>
                             <div className="space-y-1">
-                                <label className="text-sm font-semibold">Mapel</label>
+                                <label className="text-sm font-semibold">Mata Pelajaran</label>
                                 <select className="w-full border rounded-lg p-2.5 bg-gray-50 outline-none focus:ring-2 focus:ring-blue-500" value={form.subjectId} onChange={e => handleContextChange('subjectId', e.target.value)}>
                                     <option value="">- Pilih Mapel -</option>
                                     {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
                                 </select>
                             </div>
                             <div className="space-y-1">
-                                <label className="text-sm font-semibold">Kategori</label>
-                                <select className="w-full border rounded-lg p-2.5 bg-gray-50 outline-none focus:ring-2 focus:ring-blue-500" value={form.category} onChange={e => handleContextChange('category', e.target.value)}>
-                                    <option value="">- Pilih Kategori -</option>
-                                    {CATEGORIES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
-                                </select>
-                            </div>
-
-                            <div className="space-y-1 md:col-span-2">
-                                <label className="text-sm font-semibold flex justify-between items-center">
-                                    Nama Materi
-                                    <button 
-                                        type="button" 
-                                        onClick={() => { setIsNewChapter(!isNewChapter); setForm({...form, chapterName: ''}); }} 
-                                        className={`text-xs px-2.5 py-1 rounded-md border font-medium ${isNewChapter ? 'bg-slate-100 text-slate-700 border-slate-300' : 'bg-blue-100 text-blue-700 border-blue-200'}`}
-                                    >
-                                        {isNewChapter ? <><i className="fa-solid fa-list mr-1"></i> Pilih Materi Lama</> : <><i className="fa-solid fa-plus mr-1"></i> Buat Materi Baru</>}
-                                    </button>
-                                </label>
-                                {isNewChapter ? (
-                                    <input type="text" className="w-full border rounded-lg p-2.5 bg-gray-50 outline-none focus:ring-2 focus:ring-blue-500" value={form.chapterName} onChange={e => setForm({...form, chapterName: e.target.value})} placeholder="Ketik nama materi baru..." />
-                                ) : (
-                                    <select 
-                                        className="w-full border rounded-lg p-2.5 bg-gray-50 outline-none focus:ring-2 focus:ring-blue-500" 
-                                        value={form.chapterName} 
-                                        onChange={e => {
-                                            const selected = relevantChapters.find(a => a.chapterName === e.target.value);
-                                            setForm({...form, chapterName: e.target.value, date: selected ? selected.date : form.date});
-                                        }}
-                                    >
-                                        <option value="">- Pilih Materi yang Sudah Ada -</option>
-                                        {relevantChapters.map(ass => (
-                                            <option key={ass.id} value={ass.chapterName}>{ass.chapterName} (Tgl: {ass.date})</option>
-                                        ))}
-                                    </select>
-                                )}
-                            </div>
-                            <div className="space-y-1">
-                                <label className="text-sm font-semibold">Tanggal</label>
+                                <label className="text-sm font-semibold">Tanggal Penilaian</label>
                                 <input type="date" className="w-full border rounded-lg p-2.5 bg-gray-50 outline-none focus:ring-2 focus:ring-blue-500" value={form.date} onChange={e => setForm({...form, date: e.target.value})} />
                             </div>
                         </div>
                     </div>
 
-                    {/* LANGKAH 2 & 3: DOWNLOAD FORMAT & UPLOAD EXCEL */}
+                    {/* LANGKAH 2 & 3: DOWNLOAD TEMPLATE & UPLOAD */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-between">
                             <div>
                                 <div className="flex items-center gap-2 mb-3">
                                     <span className="bg-green-600 text-white w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold">2</span>
-                                    <h3 className="font-bold text-gray-800">Download Format Excel</h3>
+                                    <h3 className="font-bold text-gray-800">Download Format Multi-Tugas</h3>
                                 </div>
-                                <p className="text-sm text-gray-600 mb-4">
-                                    Unduh file Excel yang sudah otomatis berisi daftar nama murid di kelas terpilih. Anda cukup mengisi kolom <strong>Nilai</strong> dan <strong>Catatan</strong>.
+                                <p className="text-sm text-gray-600 mb-3">
+                                    Di dalam Excel, Anda bebas <strong>mengubah nama materi (baris 2)</strong> atau <strong>menambah kolom baru ke kanan</strong> sebanyak yang Anda mau:
                                 </p>
+                                <ul className="text-xs text-gray-500 space-y-1 mb-4 list-disc pl-4">
+                                    <li><strong>Baris 1:</strong> Kategori (<code>Tugas</code>, <code>Ulangan Harian</code>, <code>Praktik</code>, <code>PTS</code>, <code>PAS</code>)</li>
+                                    <li><strong>Baris 2:</strong> Nama Materi/Bab bebas (misal: <code>Tugas 1</code>, <code>Tugas 2</code>, dst.)</li>
+                                    <li>Kolom yang nilainya kosong semua akan otomatis diabaikan.</li>
+                                </ul>
                             </div>
                             <button 
                                 onClick={handleDownloadTemplate}
                                 disabled={!form.classId}
                                 className="w-full bg-green-600 hover:bg-green-700 disabled:bg-gray-300 text-white py-2.5 px-4 rounded-lg font-medium flex items-center justify-center gap-2 transition-colors"
                             >
-                                <i className="fa-solid fa-file-arrow-down"></i> Download Format Impor (.xlsx)
+                                <i className="fa-solid fa-file-arrow-down"></i> Download Format Impor Massal (.xlsx)
                             </button>
                         </div>
 
@@ -785,10 +918,10 @@
                                     <h3 className="font-bold text-gray-800">Upload File Excel</h3>
                                 </div>
                                 <p className="text-sm text-gray-600 mb-4">
-                                    Pilih file Excel yang sudah Anda isi nilainya. Jangan mengubah kolom <strong>ID_Murid</strong> agar data tidak tertukar.
+                                    Pilih file Excel yang sudah diisi nilainya. Pastikan tidak mengubah kolom <strong>ID_Murid</strong> (Kolom B) agar nilai tidak tertukar.
                                 </p>
                             </div>
-                            <label className={`w-full border-2 border-dashed rounded-lg p-3 text-center cursor-pointer transition-colors flex items-center justify-center gap-2 font-medium ${(!form.classId || !form.subjectId || !form.category || !form.chapterName.trim()) ? 'border-gray-200 bg-gray-50 text-gray-400 cursor-not-allowed' : 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'}`}>
+                            <label className={`w-full border-2 border-dashed rounded-lg p-4 text-center cursor-pointer transition-colors flex items-center justify-center gap-2 font-medium ${(!form.classId || !form.subjectId) ? 'border-gray-200 bg-gray-50 text-gray-400 cursor-not-allowed' : 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'}`}>
                                 <i className="fa-solid fa-file-arrow-up text-lg"></i>
                                 <span>Pilih File Excel (.xlsx)</span>
                                 <input 
@@ -796,53 +929,66 @@
                                     accept=".xlsx, .xls" 
                                     className="hidden" 
                                     onChange={handleFileUpload}
-                                    disabled={!form.classId || !form.subjectId || !form.category || !form.chapterName.trim()}
+                                    disabled={!form.classId || !form.subjectId}
                                 />
                             </label>
                         </div>
                     </div>
 
-                    {/* PREVIEW DATA SEBELUM SIMPAN */}
-                    {previewData.length > 0 && (
+                    {/* PRATINJAU MULTI-KOLOM */}
+                    {previewRows.length > 0 && (
                         <div className="bg-white rounded-xl shadow-sm border border-blue-200 overflow-hidden">
                             <div className="bg-blue-50 p-4 border-b border-blue-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
                                 <div>
-                                    <h3 className="font-bold text-blue-900">Pratinjau Data Impor ({previewData.length} Murid)</h3>
-                                    <p className="text-xs text-blue-700">Periksa kembali nilai di bawah ini sebelum disimpan ke Google Sheets.</p>
+                                    <h3 className="font-bold text-blue-900">
+                                        Pratinjau Impor: {previewColumns.length} Materi &times; {previewRows.length} Murid
+                                    </h3>
+                                    <p className="text-xs text-blue-700">
+                                        {uploadProgress || 'Periksa kolom dan nilai di bawah ini sebelum disimpan ke Google Sheets.'}
+                                    </p>
                                 </div>
                                 <div className="flex gap-2">
-                                    <button onClick={() => setPreviewData([])} className="px-4 py-2 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50 font-medium">Batal</button>
+                                    <button onClick={() => { setPreviewColumns([]); setPreviewRows([]); }} disabled={isUploading} className="px-4 py-2 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50 font-medium disabled:opacity-50">Batal</button>
                                     <button 
                                         onClick={handleConfirmImport} 
                                         disabled={isUploading}
                                         className="bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white px-5 py-2 rounded-lg text-sm font-medium flex items-center gap-2 shadow-sm"
                                     >
                                         {isUploading ? <i className="fa-solid fa-spinner fa-spin"></i> : <i className="fa-solid fa-cloud-arrow-up"></i>}
-                                        {isUploading ? 'Mengunggah...' : 'Konfirmasi & Simpan ke Spreadsheet'}
+                                        {isUploading ? 'Mengunggah...' : `Simpan ${previewColumns.length} Materi ke Spreadsheet`}
                                     </button>
                                 </div>
                             </div>
                             <div className="overflow-x-auto max-h-96">
                                 <table className="w-full text-left text-sm whitespace-nowrap">
-                                    <thead className="bg-gray-100 font-semibold border-b text-gray-600 sticky top-0">
-                                        <tr>
-                                            <th className="px-4 py-3 w-12 text-center">No</th>
-                                            <th className="px-4 py-3">NISN</th>
-                                            <th className="px-4 py-3">Nama Murid</th>
-                                            <th className="px-4 py-3 text-center">Nilai</th>
-                                            <th className="px-4 py-3">Catatan</th>
+                                    <thead>
+                                        <tr className="bg-slate-800 text-white">
+                                            <th rowSpan="2" className="px-4 py-2 border-r border-slate-700 text-center w-12">No</th>
+                                            <th rowSpan="2" className="px-4 py-2 border-r border-slate-700">Nama Murid</th>
+                                            {previewColumns.map((col, idx) => (
+                                                <th key={`pcat-${idx}`} className="px-4 py-1.5 border-r border-slate-700 text-center text-xs text-blue-300">
+                                                    {CATEGORY_LABELS[col.category] || col.category}
+                                                </th>
+                                            ))}
+                                        </tr>
+                                        <tr className="bg-slate-900 text-gray-200">
+                                            {previewColumns.map((col, idx) => (
+                                                <th key={`pchap-${idx}`} className="px-4 py-1.5 border-r border-slate-700 text-center text-xs font-medium">
+                                                    {col.chapterName}
+                                                </th>
+                                            ))}
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-gray-100">
-                                        {previewData.map((row, idx) => (
+                                        {previewRows.map((row, rIdx) => (
                                             <tr key={row.studentId} className="hover:bg-gray-50">
-                                                <td className="px-4 py-2.5 text-center text-gray-500">{idx + 1}</td>
-                                                <td className="px-4 py-2.5 text-gray-600 font-mono text-xs">{row.nisn || '-'}</td>
-                                                <td className="px-4 py-2.5 font-medium text-gray-800">{row.name}</td>
-                                                <td className="px-4 py-2.5 text-center font-bold">
-                                                    {row.score === null ? <span className="text-red-400">-</span> : <span className="text-blue-700">{row.score}</span>}
-                                                </td>
-                                                <td className="px-4 py-2.5 text-gray-600">{row.note || '-'}</td>
+                                                <td className="px-4 py-2.5 text-center text-gray-500 border-r">{rIdx + 1}</td>
+                                                <td className="px-4 py-2.5 font-medium text-gray-800 border-r">{row.name}</td>
+                                                {row.scores.map((sc, cIdx) => (
+                                                    <td key={`psc-${rIdx}-${cIdx}`} className="px-4 py-2.5 text-center font-bold border-r">
+                                                        {sc === null ? <span className="text-red-400">-</span> : <span className="text-blue-700">{sc}</span>}
+                                                    </td>
+                                                ))}
                                             </tr>
                                         ))}
                                     </tbody>
@@ -854,7 +1000,7 @@
             );
         }
 
-        function RekapDetailView({ assessments, grades, students, classes, subjects }) {
+        function RekapDetailView({ assessments, grades, students, classes, subjects, weights, onNavigate }) {
             const [selectedClass, setSelectedClass] = useState('');
             const [selectedSubject, setSelectedSubject] = useState('');
 
@@ -866,7 +1012,7 @@
             const classStudents = students.filter(s => s.classId == selectedClass);
             const relevantAssessments = assessments
                 .filter(a => a.classId == selectedClass && a.subjectId == selectedSubject)
-                .sort((a, b) => a.category.localeCompare(b.category));
+                .sort((a, b) => CATEGORIES.indexOf(a.category) - CATEGORIES.indexOf(b.category));
 
             const getScore = (studentId, assessmentId) => {
                 const studentGrades = grades.filter(g => g.assessmentId == assessmentId && g.studentId == studentId);
@@ -886,57 +1032,88 @@
 
             const calculateCategoryAverage = (studentId, categoryName) => {
                 const categoryAssessments = relevantAssessments.filter(a => a.category === categoryName);
-                if (categoryAssessments.length === 0) return 0;
+                if (categoryAssessments.length === 0) return null;
                 let total = 0, count = 0;
                 categoryAssessments.forEach(ass => {
                     const score = getScore(studentId, ass.id);
                     if (score !== null) { total += score; count++; }
                 });
-                return count > 0 ? (total / count) : 0;
+                return count > 0 ? (total / count) : null;
             };
 
-            const downloadExcel = () => {
-                let csvContent = "data:text/csv;charset=utf-8,";
-                
-                let row1 = ["No", "NISN", "Nama Murid"];
-                relevantAssessments.forEach(ass => row1.push(ass.category));
-                row1.push("Rata-rata Praktik", "Rata-rata Teori (UH+Tugas)", "Nilai Akhir (1:1)");
-                csvContent += row1.join(";") + "\r\n";
+            const calculateFinalScore = (studentId) => {
+                let totalWeighted = 0;
+                let totalWeightUsed = 0;
 
-                let row2 = ["", "", ""];
-                relevantAssessments.forEach(ass => row2.push(ass.chapterName));
-                row2.push("", "", "");
-                csvContent += row2.join(";") + "\r\n";
-
-                classStudents.forEach((student, index) => {
-                    let row = [index + 1, `="${student.nisn || ''}"`, student.name];
-                    relevantAssessments.forEach(ass => row.push(getScore(student.id, ass.id) !== null ? getScore(student.id, ass.id) : ""));
-                    
-                    const avgPraktik = calculateCategoryAverage(student.id, 'Praktik');
-                    const avgTugas = calculateCategoryAverage(student.id, 'Tugas');
-                    const avgUH = calculateCategoryAverage(student.id, 'Ulangan Harian');
-                    
-                    let avgTeori = 0;
-                    if (avgTugas > 0 && avgUH > 0) avgTeori = (avgTugas + avgUH)/2;
-                    else if (avgTugas > 0) avgTeori = avgTugas;
-                    else if (avgUH > 0) avgTeori = avgUH;
-
-                    const nilaiAkhir = (avgPraktik > 0 && avgTeori > 0) ? (avgPraktik + avgTeori)/2 : (avgPraktik || avgTeori || 0);
-
-                    row.push(
-                        avgPraktik > 0 ? avgPraktik.toFixed(1) : "-",
-                        avgTeori > 0 ? avgTeori.toFixed(1) : "-",
-                        nilaiAkhir > 0 ? nilaiAkhir.toFixed(1) : "-"
-                    );
-                    csvContent += row.join(";") + "\r\n";
+                CATEGORIES.forEach(cat => {
+                    const avg = calculateCategoryAverage(studentId, cat);
+                    const w = parseFloat(weights[cat]) || 0;
+                    if (avg !== null && w > 0) {
+                        totalWeighted += avg * w;
+                        totalWeightUsed += w;
+                    }
                 });
 
-                const link = document.createElement("a");
-                link.setAttribute("href", encodeURI(csvContent));
-                link.setAttribute("download", `Rekap_Nilai.csv`);
-                document.body.appendChild(link);
-                link.click();
-                document.body.removeChild(link);
+                return totalWeightUsed > 0 ? (totalWeighted / totalWeightUsed) : null;
+            };
+
+            const downloadExcelXlsx = () => {
+                const className = classes.find(c => c.id == selectedClass)?.name || 'Kelas';
+                const subjectName = subjects.find(s => s.id == selectedSubject)?.name || 'Mapel';
+
+                const row1 = ["No", "NISN", "Nama Murid"];
+                relevantAssessments.forEach(ass => row1.push(CATEGORY_LABELS[ass.category] || ass.category));
+                CATEGORIES.forEach(cat => row1.push(`Avg. ${CATEGORY_LABELS[cat]} (x${weights[cat]})`));
+                row1.push("Nilai Akhir");
+
+                const row2 = ["", "", ""];
+                relevantAssessments.forEach(ass => row2.push(ass.chapterName));
+                CATEGORIES.forEach(() => row2.push(""));
+                row2.push("");
+
+                const sheetData = [row1, row2];
+
+                classStudents.forEach((student, index) => {
+                    const row = [index + 1, String(student.nisn || ''), student.name];
+                    
+                    relevantAssessments.forEach(ass => {
+                        const sc = getScore(student.id, ass.id);
+                        row.push(sc !== null ? sc : "");
+                    });
+
+                    CATEGORIES.forEach(cat => {
+                        const avg = calculateCategoryAverage(student.id, cat);
+                        row.push(avg !== null ? Number(avg.toFixed(1)) : "");
+                    });
+
+                    const finalScore = calculateFinalScore(student.id);
+                    row.push(finalScore !== null ? Number(finalScore.toFixed(1)) : "");
+
+                    sheetData.push(row);
+                });
+
+                const worksheet = XLSX.utils.aoa_to_sheet(sheetData);
+
+                const merges = [
+                    { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } },
+                    { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } },
+                    { s: { r: 0, c: 2 }, e: { r: 1, c: 2 } }
+                ];
+                const summaryStartCol = 3 + relevantAssessments.length;
+                for (let i = 0; i < CATEGORIES.length + 1; i++) {
+                    merges.push({ s: { r: 0, c: summaryStartCol + i }, e: { r: 1, c: summaryStartCol + i } });
+                }
+                worksheet['!merges'] = merges;
+
+                const cols = [{ wch: 5 }, { wch: 15 }, { wch: 28 }];
+                relevantAssessments.forEach(() => cols.push({ wch: 16 }));
+                CATEGORIES.forEach(() => cols.push({ wch: 18 }));
+                cols.push({ wch: 14 });
+                worksheet['!cols'] = cols;
+
+                const workbook = XLSX.utils.book_new();
+                XLSX.utils.book_append_sheet(workbook, worksheet, "Rekap_Nilai");
+                XLSX.writeFile(workbook, `Rekap_Nilai_${className.replace(/\s+/g, '_')}_${subjectName.replace(/\s+/g, '_')}.xlsx`);
             };
 
             return (
@@ -944,10 +1121,24 @@
                     <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
                         <div>
                             <h2 className="text-2xl font-bold text-gray-800">Rekapitulasi Nilai Detail</h2>
-                            <p className="text-gray-500">Melihat nilai rinci (Otomatis mengambil nilai tertinggi per materi).</p>
+                            <p className="text-gray-500">Otomatis mengambil nilai tertinggi per materi & menghitung bobot proporsi aktif.</p>
                         </div>
-                        <button onClick={downloadExcel} disabled={relevantAssessments.length === 0} className="bg-green-600 hover:bg-green-700 disabled:bg-gray-400 text-white px-4 py-2 rounded-lg font-medium flex items-center gap-2 shadow-sm transition-colors">
-                            <i className="fa-solid fa-download"></i> Download CSV
+                        <button onClick={downloadExcelXlsx} disabled={relevantAssessments.length === 0} className="bg-green-600 hover:bg-green-700 disabled:bg-gray-400 text-white px-4 py-2.5 rounded-lg font-medium flex items-center gap-2 shadow-sm transition-colors">
+                            <i className="fa-solid fa-file-excel text-lg"></i> Download Excel (.xlsx)
+                        </button>
+                    </div>
+
+                    <div className="bg-blue-50 border border-blue-100 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-blue-900">
+                            <span className="font-bold"><i className="fa-solid fa-sliders mr-1"></i> Proporsi Aktif:</span>
+                            {CATEGORIES.map(cat => (
+                                <span key={cat} className="bg-white px-2.5 py-1 rounded-md border border-blue-200 font-medium">
+                                    {CATEGORY_LABELS[cat]}: <strong>{weights[cat]}</strong>
+                                </span>
+                            ))}
+                        </div>
+                        <button onClick={() => onNavigate('proporsi')} className="text-xs font-semibold text-blue-700 hover:text-blue-900 underline whitespace-nowrap text-left">
+                            Ubah Proporsi
                         </button>
                     </div>
 
@@ -974,11 +1165,17 @@
                                         <th rowSpan="2" className="px-4 py-2 border-r border-slate-700 w-12 sticky left-0 z-20 bg-slate-800 text-center">No</th>
                                         <th rowSpan="2" className="px-4 py-2 border-r border-slate-700 w-48 sticky left-12 z-20 bg-slate-800">Nama Murid</th>
                                         {relevantAssessments.map(ass => (
-                                            <th key={`cat-${ass.id}`} className="px-4 py-2 border-r border-slate-700 text-center font-semibold text-xs text-slate-300">{ass.category}</th>
+                                            <th key={`cat-${ass.id}`} className="px-4 py-2 border-r border-slate-700 text-center font-semibold text-xs text-slate-300">
+                                                {CATEGORY_LABELS[ass.category] || ass.category}
+                                            </th>
                                         ))}
-                                        <th rowSpan="2" className="px-4 py-2 border-r border-slate-700 bg-slate-700 text-center w-28">Avg. Praktik</th>
-                                        <th rowSpan="2" className="px-4 py-2 border-r border-slate-700 bg-slate-700 text-center w-28 text-xs leading-tight">Avg. Teori<br/>(UH+Tugas)</th>
-                                        <th rowSpan="2" className="px-4 py-2 bg-blue-700 text-center w-32 font-bold text-yellow-300">Nilai Akhir<br/>(1:1)</th>
+                                        {CATEGORIES.map(cat => (
+                                            <th key={`avg-${cat}`} rowSpan="2" className="px-3 py-2 border-r border-slate-700 bg-slate-700 text-center w-24 text-xs leading-tight">
+                                                Avg.<br/>{cat === 'Ulangan Harian' ? 'UH' : (cat === 'PAS' ? 'PAS/UAS' : cat)}<br/>
+                                                <span className="text-[10px] text-slate-300">(x{weights[cat]})</span>
+                                            </th>
+                                        ))}
+                                        <th rowSpan="2" className="px-4 py-2 bg-blue-700 text-center w-28 font-bold text-yellow-300">Nilai<br/>Akhir</th>
                                     </tr>
                                     <tr className="bg-slate-900 text-gray-200">
                                         {relevantAssessments.map(ass => (
@@ -988,21 +1185,12 @@
                                 </thead>
                                 <tbody className="divide-y divide-gray-200">
                                     {classStudents.length > 0 ? classStudents.map((student, index) => {
-                                        const avgPraktik = calculateCategoryAverage(student.id, 'Praktik');
-                                        const avgTugas = calculateCategoryAverage(student.id, 'Tugas');
-                                        const avgUH = calculateCategoryAverage(student.id, 'Ulangan Harian');
-                                        
-                                        let avgTeori = 0;
-                                        if (avgTugas > 0 && avgUH > 0) avgTeori = (avgTugas + avgUH)/2;
-                                        else if (avgTugas > 0) avgTeori = avgTugas;
-                                        else if (avgUH > 0) avgTeori = avgUH;
-
-                                        const nilaiAkhir = (avgPraktik > 0 && avgTeori > 0) ? (avgPraktik + avgTeori)/2 : (avgPraktik || avgTeori || 0);
+                                        const finalScore = calculateFinalScore(student.id);
 
                                         return (
                                             <tr key={student.id} className="hover:bg-blue-50/30">
-                                                <td className="px-4 py-3 border-r text-center sticky left-0 z-10 bg-white group-hover:bg-blue-50/50">{index + 1}</td>
-                                                <td className="px-4 py-3 border-r font-medium sticky left-12 z-10 bg-white shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)] group-hover:bg-blue-50/50">{student.name}</td>
+                                                <td className="px-4 py-3 border-r text-center sticky left-0 z-10 bg-white">{index + 1}</td>
+                                                <td className="px-4 py-3 border-r font-medium sticky left-12 z-10 bg-white shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]">{student.name}</td>
                                                 {relevantAssessments.map(ass => {
                                                     const score = getScore(student.id, ass.id);
                                                     return (
@@ -1011,15 +1199,21 @@
                                                         </td>
                                                     );
                                                 })}
-                                                <td className="px-4 py-3 border-r text-center font-bold text-blue-700 bg-slate-50/50">{avgPraktik > 0 ? avgPraktik.toFixed(1) : '-'}</td>
-                                                <td className="px-4 py-3 border-r text-center font-bold text-indigo-700 bg-slate-50/50">{avgTeori > 0 ? avgTeori.toFixed(1) : '-'}</td>
+                                                {CATEGORIES.map(cat => {
+                                                    const avg = calculateCategoryAverage(student.id, cat);
+                                                    return (
+                                                        <td key={`val-${cat}-${student.id}`} className="px-3 py-3 border-r text-center font-semibold text-slate-700 bg-slate-50/60">
+                                                            {avg !== null ? avg.toFixed(1) : '-'}
+                                                        </td>
+                                                    );
+                                                })}
                                                 <td className="px-4 py-3 text-center font-bold text-lg bg-blue-50">
-                                                    {nilaiAkhir > 0 ? <span className={nilaiAkhir < 75 ? 'text-red-600' : 'text-green-700'}>{nilaiAkhir.toFixed(1)}</span> : '-'}
+                                                    {finalScore !== null ? <span className={finalScore < 75 ? 'text-red-600' : 'text-green-700'}>{finalScore.toFixed(1)}</span> : '-'}
                                                 </td>
                                             </tr>
-                                        )
+                                        );
                                     }) : (
-                                        <tr><td colSpan={6 + relevantAssessments.length} className="text-center py-4 text-gray-500">Pilih kelas yang memiliki data murid.</td></tr>
+                                        <tr><td colSpan={3 + relevantAssessments.length + CATEGORIES.length + 1} className="text-center py-4 text-gray-500">Pilih kelas yang memiliki data murid.</td></tr>
                                     )}
                                 </tbody>
                             </table>
