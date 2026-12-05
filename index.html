@@ -43,7 +43,6 @@
             'PAS': 2
         };
 
-        // Helper untuk menormalisasi tulisan kategori dari Excel
         function normalizeCategory(raw) {
             const text = String(raw || '').trim().toLowerCase();
             if (text.includes('praktik') || text.includes('praktek')) return 'Praktik';
@@ -54,6 +53,13 @@
         }
 
         function App() {
+            // Deteksi apakah dibuka melalui Link Khusus Murid
+            const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
+            const isStudentMode = urlParams.get('mode') === 'murid';
+            const studentClassId = urlParams.get('kelas');
+            const studentKkm = parseFloat(urlParams.get('kkm')) || 75;
+            const urlWeightsParam = urlParams.get('w');
+
             const [activeMenu, setActiveMenu] = useState('dashboard');
             
             const [classes, setClasses] = useState([]);
@@ -63,6 +69,15 @@
             const [grades, setGrades] = useState([]);
             
             const [weights, setWeights] = useState(() => {
+                // Jika mode murid dan ada parameter bobot di URL, gunakan bobot dari URL
+                if (isStudentMode && urlWeightsParam) {
+                    const parts = urlWeightsParam.split(',').map(Number);
+                    if (parts.length === CATEGORIES.length && parts.every(n => !isNaN(n))) {
+                        const parsed = {};
+                        CATEGORIES.forEach((cat, i) => parsed[cat] = parts[i]);
+                        return parsed;
+                    }
+                }
                 try {
                     const saved = localStorage.getItem('smk_grade_weights');
                     return saved ? { ...DEFAULT_WEIGHTS, ...JSON.parse(saved) } : DEFAULT_WEIGHTS;
@@ -113,12 +128,29 @@
                 return (
                     <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50">
                         <i className="fa-solid fa-circle-notch fa-spin text-4xl text-blue-600 mb-4"></i>
-                        <h2 className="text-xl font-bold text-slate-700">Memuat Database...</h2>
-                        <p className="text-slate-500">Menghubungkan ke Google Sheets</p>
+                        <h2 className="text-xl font-bold text-slate-700">Memuat Data Nilai...</h2>
+                        <p className="text-slate-500">Menghubungkan ke server sekolah</p>
                     </div>
                 );
             }
 
+            // JIKA MODE MURID: Tampilkan khusus Portal Murid (tanpa sidebar guru)
+            if (isStudentMode) {
+                return (
+                    <StudentPortalView
+                        classId={studentClassId}
+                        kkm={studentKkm}
+                        weights={weights}
+                        classes={classes}
+                        subjects={subjects}
+                        students={students}
+                        assessments={assessments}
+                        grades={grades}
+                    />
+                );
+            }
+
+            // MODE GURU (PANEL ADMIN)
             return (
                 <div className="min-h-screen flex flex-col md:flex-row">
                     {/* SIDEBAR */}
@@ -138,6 +170,7 @@
                             <MenuButton icon="fa-file-excel" label="Impor Nilai Excel" isActive={activeMenu === 'impor'} onClick={() => setActiveMenu('impor')} />
                             <MenuButton icon="fa-users" label="Rekap & Export" isActive={activeMenu === 'rekap'} onClick={() => setActiveMenu('rekap')} />
                             <MenuButton icon="fa-sliders" label="Proporsi Nilai" isActive={activeMenu === 'proporsi'} onClick={() => setActiveMenu('proporsi')} />
+                            <MenuButton icon="fa-share-nodes" label="Link Murid" isActive={activeMenu === 'link_murid'} onClick={() => setActiveMenu('link_murid')} />
                         </nav>
                         <div className="p-4 border-t border-slate-700">
                             <button onClick={fetchData} className="flex items-center gap-3 text-slate-400 hover:text-white transition-colors w-full p-2 text-left mb-2">
@@ -161,6 +194,326 @@
                         {activeMenu === 'impor' && <ImporNilaiView assessments={assessments} setAssessments={setAssessments} grades={grades} setGrades={setGrades} students={students} classes={classes} subjects={subjects} showToast={showToast} />}
                         {activeMenu === 'rekap' && <RekapDetailView assessments={assessments} grades={grades} students={students} classes={classes} subjects={subjects} weights={weights} onNavigate={setActiveMenu} />}
                         {activeMenu === 'proporsi' && <ProporsiNilaiView weights={weights} onSaveWeights={handleUpdateWeights} />}
+                        {activeMenu === 'link_murid' && <LinkMuridView classes={classes} students={students} weights={weights} showToast={showToast} />}
+                    </main>
+                </div>
+            );
+        }
+
+        // --- MENU BARU (GURU): GENERATOR LINK KHUSUS PER KELAS ---
+        function LinkMuridView({ classes, students, weights, showToast }) {
+            const [kkm, setKkm] = useState(75);
+
+            const baseUrl = `${window.location.origin}${window.location.pathname}`;
+            const weightStr = CATEGORIES.map(cat => weights[cat] ?? 1).join(',');
+
+            const buildLink = (classId) => {
+                return `${baseUrl}?mode=murid&kelas=${classId}&kkm=${kkm}&w=${weightStr}`;
+            };
+
+            const handleCopy = (link, className) => {
+                navigator.clipboard.writeText(link).then(() => {
+                    showToast(`Link kelas ${className} berhasil disalin!`);
+                }).catch(() => {
+                    showToast('Gagal menyalin otomatis. Silakan salin manual dari kotak teks.', 'error');
+                });
+            };
+
+            return (
+                <div className="space-y-6">
+                    <div>
+                        <h2 className="text-2xl font-bold text-gray-800">Link Portal Nilai Murid</h2>
+                        <p className="text-gray-500">Bagikan link khusus per kelas agar murid dapat memantau rata-rata nilai dan status ketuntasan secara mandiri.</p>
+                    </div>
+
+                    {/* Pengaturan KKM */}
+                    <div className="bg-white p-5 rounded-xl shadow-sm border border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div>
+                            <h3 className="font-bold text-gray-800">Batas Nilai KKM (Indikator Merah / Tuntas)</h3>
+                            <p className="text-xs text-gray-500">Nilai akhir di bawah angka ini akan ditandai <strong>Masih Merah (Perlu Perbaikan)</strong> di layar murid.</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="text-sm font-semibold text-gray-600">KKM:</span>
+                            <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                className="w-24 border border-gray-300 rounded-lg p-2 text-center font-bold text-blue-700 bg-gray-50 focus:ring-2 focus:ring-blue-500 outline-none"
+                                value={kkm}
+                                onChange={e => setKkm(e.target.value === '' ? 75 : parseFloat(e.target.value))}
+                            />
+                        </div>
+                    </div>
+
+                    {/* Daftar Link Per Kelas */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {classes.length > 0 ? classes.map(cls => {
+                            const link = buildLink(cls.id);
+                            const countStudents = students.filter(s => s.classId == cls.id).length;
+                            const waText = encodeURIComponent(`Halo murid kelas ${cls.name}, silakan cek rekap nilai Tugas, PTS, PAS, dan Nilai Akhir kalian melalui link berikut:\n${link}`);
+
+                            return (
+                                <div key={cls.id} className="bg-white p-5 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-between space-y-4">
+                                    <div className="flex items-start justify-between">
+                                        <div>
+                                            <h3 className="font-bold text-lg text-gray-800">{cls.name}</h3>
+                                            <p className="text-xs text-gray-500">{cls.major || 'Kejuruan'} &bull; {countStudents} Murid</p>
+                                        </div>
+                                        <span className="bg-blue-50 text-blue-700 text-xs font-semibold px-2.5 py-1 rounded-full border border-blue-100">
+                                            KKM {kkm}
+                                        </span>
+                                    </div>
+
+                                    <div className="bg-gray-50 border border-gray-200 rounded-lg p-2.5 text-xs text-gray-600 font-mono truncate select-all">
+                                        {link}
+                                    </div>
+
+                                    <div className="flex flex-wrap gap-2">
+                                        <button
+                                            onClick={() => handleCopy(link, cls.name)}
+                                            className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2 px-3 rounded-lg text-sm font-medium flex items-center justify-center gap-1.5 transition-colors"
+                                        >
+                                            <i className="fa-solid fa-copy"></i> Salin Link
+                                        </button>
+                                        <a
+                                            href={`https://wa.me/?text=${waText}`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="bg-green-600 hover:bg-green-700 text-white py-2 px-3 rounded-lg text-sm font-medium flex items-center justify-center gap-1.5 transition-colors"
+                                            title="Bagikan ke WhatsApp"
+                                        >
+                                            <i className="fa-brands fa-whatsapp text-base"></i> WA
+                                        </a>
+                                        <a
+                                            href={link}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="bg-slate-100 hover:bg-slate-200 text-slate-700 py-2 px-3 rounded-lg text-sm font-medium flex items-center justify-center gap-1.5 transition-colors"
+                                            title="Buka pratinjau halaman murid"
+                                        >
+                                            <i className="fa-solid fa-arrow-up-right-from-square"></i> Buka
+                                        </a>
+                                    </div>
+                                </div>
+                            );
+                        }) : (
+                            <div className="md:col-span-2 bg-orange-50 border border-orange-200 text-orange-700 p-6 rounded-xl text-center">
+                                Data Master Kelas di Google Sheets masih kosong.
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        // --- HALAMAN KHUSUS MURID (READ-ONLY) ---
+        function StudentPortalView({ classId, kkm, weights, classes, subjects, students, assessments, grades }) {
+            const [selectedSubject, setSelectedSubject] = useState('');
+            const [searchQuery, setSearchQuery] = useState('');
+
+            const currentClass = classes.find(c => c.id == classId);
+
+            useEffect(() => {
+                if (subjects.length > 0 && !selectedSubject) {
+                    // Prioritaskan mapel yang sudah punya nilai di kelas ini
+                    const subjectWithData = subjects.find(sub =>
+                        assessments.some(a => a.classId == classId && a.subjectId == sub.id)
+                    );
+                    setSelectedSubject(subjectWithData ? subjectWithData.id : subjects[0].id);
+                }
+            }, [subjects, assessments, classId]);
+
+            const classStudents = useMemo(() => {
+                return students
+                    .filter(s => s.classId == classId)
+                    .filter(s =>
+                        s.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                        String(s.nisn || '').includes(searchQuery)
+                    );
+            }, [students, classId, searchQuery]);
+
+            const relevantAssessments = useMemo(() => {
+                return assessments.filter(a => a.classId == classId && a.subjectId == selectedSubject);
+            }, [assessments, classId, selectedSubject]);
+
+            const getScore = (studentId, assessmentId) => {
+                const studentGrades = grades.filter(g => g.assessmentId == assessmentId && g.studentId == studentId);
+                if (studentGrades.length === 0) return null;
+                let maxScore = null;
+                studentGrades.forEach(g => {
+                    if (g.score !== null && g.score !== '') {
+                        const numScore = parseFloat(g.score);
+                        if (maxScore === null || numScore > maxScore) maxScore = numScore;
+                    }
+                });
+                return maxScore;
+            };
+
+            const calculateCategoryAverage = (studentId, categoryName) => {
+                const categoryAssessments = relevantAssessments.filter(a => a.category === categoryName);
+                if (categoryAssessments.length === 0) return null;
+                let total = 0, count = 0;
+                categoryAssessments.forEach(ass => {
+                    const score = getScore(studentId, ass.id);
+                    if (score !== null) { total += score; count++; }
+                });
+                return count > 0 ? (total / count) : null;
+            };
+
+            const calculateFinalScore = (studentId) => {
+                let totalWeighted = 0;
+                let totalWeightUsed = 0;
+                CATEGORIES.forEach(cat => {
+                    const avg = calculateCategoryAverage(studentId, cat);
+                    const w = parseFloat(weights[cat]) || 0;
+                    if (avg !== null && w > 0) {
+                        totalWeighted += avg * w;
+                        totalWeightUsed += w;
+                    }
+                });
+                return totalWeightUsed > 0 ? (totalWeighted / totalWeightUsed) : null;
+            };
+
+            if (!currentClass) {
+                return (
+                    <div className="min-h-screen flex items-center justify-center p-6 bg-gray-50">
+                        <div className="bg-white p-8 rounded-2xl shadow-sm border border-gray-200 max-w-md text-center space-y-3">
+                            <i className="fa-solid fa-circle-exclamation text-4xl text-red-500"></i>
+                            <h1 className="text-xl font-bold text-gray-800">Kelas Tidak Ditemukan</h1>
+                            <p className="text-sm text-gray-500">Pastikan link yang Anda buka dari Bapak/Ibu Guru sudah benar dan lengkap.</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="min-h-screen bg-slate-50 pb-12">
+                    {/* Header Portal Murid */}
+                    <header className="bg-slate-900 text-white py-6 px-4 shadow-md">
+                        <div className="max-w-5xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                            <div className="flex items-center gap-3">
+                                <div className="bg-blue-600 w-12 h-12 rounded-xl flex items-center justify-center flex-shrink-0">
+                                    <i className="fa-solid fa-graduation-cap text-2xl"></i>
+                                </div>
+                                <div>
+                                    <span className="text-xs uppercase tracking-wider text-blue-300 font-semibold">Portal Nilai Murid</span>
+                                    <h1 className="text-2xl font-bold leading-tight">Kelas {currentClass.name}</h1>
+                                </div>
+                            </div>
+                            <div className="bg-slate-800 px-4 py-2 rounded-lg border border-slate-700 text-sm">
+                                Batas Tuntas (KKM): <strong className="text-yellow-400 text-base">{kkm}</strong>
+                            </div>
+                        </div>
+                    </header>
+
+                    {/* Konten Utama */}
+                    <main className="max-w-5xl mx-auto px-4 mt-6 space-y-5">
+                        {/* Filter Mapel & Pencarian Nama */}
+                        <div className="bg-white p-4 rounded-xl shadow-sm border border-gray-200 grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                                <label className="text-xs font-semibold text-gray-500 block mb-1">Pilih Mata Pelajaran</label>
+                                <select
+                                    className="w-full border border-gray-300 rounded-lg p-2.5 bg-gray-50 font-medium outline-none focus:ring-2 focus:ring-blue-500"
+                                    value={selectedSubject}
+                                    onChange={e => setSelectedSubject(e.target.value)}
+                                >
+                                    {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                                </select>
+                            </div>
+                            <div>
+                                <label className="text-xs font-semibold text-gray-500 block mb-1">Cari Nama Murid</label>
+                                <div className="relative">
+                                    <i className="fa-solid fa-magnifying-glass absolute left-3 top-3 text-gray-400"></i>
+                                    <input
+                                        type="text"
+                                        placeholder="Ketik namamu di sini..."
+                                        className="w-full border border-gray-300 rounded-lg pl-9 pr-3 py-2.5 bg-gray-50 outline-none focus:ring-2 focus:ring-blue-500"
+                                        value={searchQuery}
+                                        onChange={e => setSearchQuery(e.target.value)}
+                                    />
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Tabel Nilai Murid */}
+                        <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-left text-sm whitespace-nowrap">
+                                    <thead className="bg-slate-800 text-white">
+                                        <tr>
+                                            <th className="px-4 py-3.5 text-center w-12">No</th>
+                                            <th className="px-4 py-3.5">Nama Murid</th>
+                                            <th className="px-4 py-3.5 text-center">Rata-rata Tugas</th>
+                                            <th className="px-4 py-3.5 text-center">Rata-rata PTS</th>
+                                            <th className="px-4 py-3.5 text-center">Rata-rata PAS</th>
+                                            <th className="px-4 py-3.5 text-center bg-blue-800 text-yellow-300 font-bold">Nilai Akhir</th>
+                                            <th className="px-4 py-3.5 text-center">Keterangan</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-200">
+                                        {classStudents.length > 0 ? classStudents.map((student, idx) => {
+                                            const avgTugas = calculateCategoryAverage(student.id, 'Tugas');
+                                            const avgPts = calculateCategoryAverage(student.id, 'PTS');
+                                            const avgPas = calculateCategoryAverage(student.id, 'PAS');
+                                            const finalScore = calculateFinalScore(student.id);
+
+                                            const isMerah = finalScore !== null && finalScore < kkm;
+                                            const isTuntas = finalScore !== null && finalScore >= kkm;
+
+                                            return (
+                                                <tr key={student.id} className={isMerah ? 'bg-red-50/40 hover:bg-red-50/70' : 'hover:bg-blue-50/30'}>
+                                                    <td className="px-4 py-3.5 text-center text-gray-500">{idx + 1}</td>
+                                                    <td className="px-4 py-3.5 font-semibold text-gray-800">{student.name}</td>
+                                                    <td className="px-4 py-3.5 text-center font-medium text-gray-700">
+                                                        {avgTugas !== null ? avgTugas.toFixed(1) : '-'}
+                                                    </td>
+                                                    <td className="px-4 py-3.5 text-center font-medium text-gray-700">
+                                                        {avgPts !== null ? avgPts.toFixed(1) : '-'}
+                                                    </td>
+                                                    <td className="px-4 py-3.5 text-center font-medium text-gray-700">
+                                                        {avgPas !== null ? avgPas.toFixed(1) : '-'}
+                                                    </td>
+                                                    <td className="px-4 py-3.5 text-center font-bold text-base bg-blue-50/50">
+                                                        {finalScore !== null ? (
+                                                            <span className={isMerah ? 'text-red-600' : 'text-green-700'}>
+                                                                {finalScore.toFixed(1)}
+                                                            </span>
+                                                        ) : '-'}
+                                                    </td>
+                                                    <td className="px-4 py-3.5 text-center">
+                                                        {isTuntas && (
+                                                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-green-100 text-green-800 border border-green-200">
+                                                                <i className="fa-solid fa-circle-check"></i> Tuntas
+                                                            </span>
+                                                        )}
+                                                        {isMerah && (
+                                                            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-red-100 text-red-700 border border-red-200">
+                                                                <i className="fa-solid fa-triangle-exclamation"></i> Masih Merah
+                                                            </span>
+                                                        )}
+                                                        {finalScore === null && (
+                                                            <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-500">
+                                                                Belum Ada Nilai
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            );
+                                        }) : (
+                                            <tr>
+                                                <td colSpan="7" className="px-4 py-8 text-center text-gray-500">
+                                                    Nama murid tidak ditemukan.
+                                                </td>
+                                            </tr>
+                                        )}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+
+                        <p className="text-center text-xs text-gray-500">
+                            * Nilai Akhir sudah memperhitungkan seluruh komponen penilaian (Tugas, UH, Praktik, PTS, PAS) sesuai proporsi guru. Jika berstatus <strong>Masih Merah</strong>, segera hubungi guru mata pelajaran untuk perbaikan/susulan.
+                        </p>
                     </main>
                 </div>
             );
@@ -192,7 +545,7 @@
                 <div className="space-y-6 max-w-2xl">
                     <div>
                         <h2 className="text-2xl font-bold text-gray-800">Pengaturan Proporsi Nilai</h2>
-                        <p className="text-gray-500">Atur bobot rasio masing-masing kategori untuk perhitungan Nilai Akhir di menu Rekap.</p>
+                        <p className="text-gray-500">Atur bobot rasio masing-masing kategori untuk perhitungan Nilai Akhir di menu Rekap & Link Murid.</p>
                     </div>
 
                     <form onSubmit={handleSubmit} className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-5">
@@ -599,11 +952,10 @@
             );
         }
 
-        // --- UPGRADE: IMPOR MASSAL BANYAK TUGAS / MATERI SEKALIGUS ---
         function ImporNilaiView({ assessments, setAssessments, grades, setGrades, students, classes, subjects, showToast }) {
             const [form, setForm] = useState({ classId: '', subjectId: '', date: new Date().toISOString().split('T')[0] });
-            const [previewColumns, setPreviewColumns] = useState([]); // [{ category, chapterName }]
-            const [previewRows, setPreviewRows] = useState([]);       // [{ studentId, nisn, name, scores: [...] }]
+            const [previewColumns, setPreviewColumns] = useState([]);
+            const [previewRows, setPreviewRows] = useState([]);
             const [uploadProgress, setUploadProgress] = useState('');
             const [isUploading, setIsUploading] = useState(false);
 
@@ -613,7 +965,6 @@
                 setPreviewRows([]);
             };
 
-            // 1. Download Template Multi-Kolom (.xlsx)
             const handleDownloadTemplate = () => {
                 if (!form.classId) {
                     showToast('Pilih Kelas terlebih dahulu untuk mengunduh format impor!', 'error');
@@ -628,9 +979,7 @@
 
                 const className = classes.find(c => c.id == form.classId)?.name || 'Kelas';
 
-                // Baris 1: Kategori (boleh ditambah kolom ke kanan di Excel)
                 const row1 = ["No", "ID_Murid", "NISN", "Nama_Murid", "Tugas", "Tugas", "Praktik", "Ulangan Harian", "PTS", "PAS"];
-                // Baris 2: Nama Materi / Bab (boleh diubah sesuka hati di Excel)
                 const row2 = ["", "", "", "", "Tugas 1", "Tugas 2", "Praktik 1", "UH Bab 1", "PTS Semester", "PAS Semester"];
 
                 const sheetData = [row1, row2];
@@ -657,7 +1006,6 @@
                 showToast('Template Excel Multi-Tugas berhasil diunduh!');
             };
 
-            // 2. Baca File Excel Multi-Kolom
             const handleFileUpload = (e) => {
                 const file = e.target.files[0];
                 if (!file) return;
@@ -684,7 +1032,6 @@
                         const headerCategoryRow = rows[0];
                         const headerChapterRow = rows[1];
 
-                        // Deteksi semua kolom penilaian mulai dari kolom E (index 4)
                         const detectedCols = [];
                         const maxCols = Math.max(headerCategoryRow.length, headerChapterRow.length);
 
@@ -692,7 +1039,6 @@
                             const rawCat = String(headerCategoryRow[c] || '').trim();
                             const rawChap = String(headerChapterRow[c] || '').trim();
 
-                            // Hanya proses kolom yang memiliki Nama Materi di baris 2
                             if (rawChap !== '') {
                                 detectedCols.push({
                                     colIndex: c,
@@ -738,7 +1084,6 @@
                             }
                         }
 
-                        // Filter: hanya impor kolom yang minimal ada 1 nilai terisi (agar kolom template kosong tidak ikut dibuat)
                         const activeColIndices = [];
                         detectedCols.forEach((col, idx) => {
                             const hasAnyScore = parsedStudents.some(st => st.scores[idx] !== null);
@@ -773,7 +1118,6 @@
                 reader.readAsArrayBuffer(file);
             };
 
-            // 3. Simpan Semua Kolom Materi Secara Berurutan ke Google Sheets
             const handleConfirmImport = async () => {
                 if (previewColumns.length === 0 || previewRows.length === 0) return;
                 setIsUploading(true);
@@ -856,7 +1200,6 @@
                         <p className="text-gray-500">Unggah beberapa nilai tugas, praktik, atau ulangan sekaligus untuk 1 kelas dalam sekali upload.</p>
                     </div>
 
-                    {/* LANGKAH 1: PILIH KELAS & MAPEL */}
                     <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 space-y-5">
                         <div className="flex items-center gap-2 border-b pb-3">
                             <span className="bg-blue-600 text-white w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold">1</span>
@@ -885,7 +1228,6 @@
                         </div>
                     </div>
 
-                    {/* LANGKAH 2 & 3: DOWNLOAD TEMPLATE & UPLOAD */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                         <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex flex-col justify-between">
                             <div>
@@ -935,7 +1277,6 @@
                         </div>
                     </div>
 
-                    {/* PRATINJAU MULTI-KOLOM */}
                     {previewRows.length > 0 && (
                         <div className="bg-white rounded-xl shadow-sm border border-blue-200 overflow-hidden">
                             <div className="bg-blue-50 p-4 border-b border-blue-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
